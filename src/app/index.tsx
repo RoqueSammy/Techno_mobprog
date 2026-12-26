@@ -1,4 +1,5 @@
 import * as Location from "expo-location";
+import { router, useLocalSearchParams } from "expo-router";
 import { useNetworkState } from "expo-network";
 import { useEffect, useRef, useState } from "react";
 
@@ -45,6 +46,22 @@ import LoadingScreen from "../components/loading-screen";
 
 type CampusLocation = (typeof IMPORTANT_LOCATIONS)[number];
 
+function getCategoryColor(category?: string | null) {
+  const value = (category ?? "").toLowerCase();
+
+  if (value.includes("academic") || value.includes("education") || value.includes("college")) return "#4DA3FF";
+  if (value.includes("administrative") || value.includes("office") || value.includes("admin")) return "#B58BFF";
+  if (value.includes("health") || value.includes("clinic") || value.includes("medical")) return "#FF6B7A";
+  if (value.includes("food") || value.includes("cafeteria") || value.includes("dining")) return "#FF9F43";
+  if (value.includes("facility") || value.includes("utility") || value.includes("service")) return "#36C9A5";
+  if (value.includes("sports") || value.includes("recreation") || value.includes("gym")) return "#E879C7";
+  if (value.includes("entrance") || value.includes("gate")) return "#F4D35E";
+
+  const categoryPalette = ["#4DA3FF", "#B58BFF", "#FF6B7A", "#FF9F43", "#36C9A5", "#E879C7", "#5BC0BE"];
+  const categoryHash = [...value].reduce((total, character) => total + character.charCodeAt(0), 0);
+  return value ? categoryPalette[categoryHash % categoryPalette.length] : "#FFC900";
+}
+
 type GPSPoint = {
   latitude: number;
   longitude: number;
@@ -76,8 +93,8 @@ type RouteRequestState = {
 
 // Keep the route start close to a moving GPS marker without rerouting on every
 // small GPS wobble. Emulator steps and walking updates are often only a few m.
-const MIN_REROUTE_DISTANCE_METERS = 1;
-const MIN_REROUTE_INTERVAL_MS = 1_000;
+const MIN_REROUTE_DISTANCE_METERS = 5;
+const MIN_REROUTE_INTERVAL_MS = 2_500;
 const ENTRANCE_RESELECT_DISTANCE_METERS = 15;
 const LOADING_DURATION = 3_000;
 const SHEET_SPRING = { damping: 24, stiffness: 180, mass: 0.8 };
@@ -87,7 +104,7 @@ const SHEET_SPRING = { damping: 24, stiffness: 180, mass: 0.8 };
 // --------------------------------------------------
 
 const SEARCH_ALIASES: Record<number, string[]> = {
-  1: ["National Service Training Program"],
+  1: ["National Service Training Program", "Building 19", "NSTP 19"],
   2: ["Culinary Building"],
   3: ["Engineering", "Building 43", "Engineering Complex II"],
   4: ["Engineering", "Building 42", "Performing Arts Theater", "Performing Arts Theatre", "PAT"],
@@ -102,7 +119,7 @@ const SEARCH_ALIASES: Record<number, string[]> = {
   ],
   7: ["Medicine"],
   8: ["Classroom"],
-  9: ["LRC", "Resource Center"],
+  9: ["LRC", "Resource Center", "Library"],
   10: ["Cashier", "Display Center", "Building 14"],
   11: ["DRER", "Memorial Hall", "Sports Hall"],
   12: ["Nursing", "Building 28"],
@@ -198,6 +215,9 @@ const SEARCH_ALIASES: Record<number, string[]> = {
   134: ["9-105", "Room 9-105", "Lecture Room", "International Affairs Office"],
   135: ["Student Lounge", "North Student Lounge"],
   136: ["Student Lounge", "South Student Lounge"],
+  137: ["Library", "LRC Library", "3rd Floor Library", "Learning Resource Center Library"],
+  138: ["Library", "LRC Library", "2nd Floor Library", "Graduate Medicine Library"],
+  139: ["Gym Lobby", "Building 15", "Gym", "DRER Memorial Hall"],
 };
 
 // --------------------------------------------------
@@ -357,6 +377,8 @@ function routeStaysInsideCampus(coordinates: [number, number][]) {
 // --------------------------------------------------
 
 export default function HomeScreen() {
+  const { placeId } = useLocalSearchParams<{ placeId?: string }>();
+  const handledPlaceId = useRef<string | undefined>(undefined);
   const networkState = useNetworkState();
   const isInternetReachable = networkState.isInternetReachable === true;
 
@@ -395,9 +417,34 @@ export default function HomeScreen() {
   const [showSearchResults, setShowSearchResults] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [showCategoryFilters, setShowCategoryFilters] = useState(false);
+  const menuProgress = useSharedValue(0);
+  const menuTopLineStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateY: menuProgress.value * 7 },
+      { rotate: `${menuProgress.value * 45}deg` },
+    ],
+  }));
+  const menuMiddleLineStyle = useAnimatedStyle(() => ({
+    opacity: 1 - menuProgress.value,
+    transform: [{ scaleX: 1 - menuProgress.value }],
+  }));
+  const menuBottomLineStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateY: -menuProgress.value * 7 },
+      { rotate: `${menuProgress.value * -45}deg` },
+    ],
+  }));
+  const categoryPanelStyle = useAnimatedStyle(() => ({
+    opacity: menuProgress.value,
+    transform: [
+      { translateY: (1 - menuProgress.value) * -12 },
+      { scale: 0.98 + menuProgress.value * 0.02 },
+    ],
+  }));
   const [focusedLocationId, setFocusedLocationId] = useState<number | null>(null);
   const [selectedInfoTab, setSelectedInfoTab] = useState<InfoTab>("Overview");
   const [sheetExpanded, setSheetExpanded] = useState(false);
+  const [sheetMinimized, setSheetMinimized] = useState(false);
 
   const availableCategories = [
     "All",
@@ -421,19 +468,35 @@ export default function HomeScreen() {
   const sheetDragCurrent = useSharedValue(0);
   const collapsedSheetHeight = mapSize.height * 0.43;
   const expandedSheetHeight = mapSize.height * 0.85;
+  const minimizedSheetHeight = Math.min(124, mapSize.height * 0.18);
 
   function expandSheet() {
+    setSheetMinimized(false);
     setSheetExpanded(true);
     sheetHeight.value = withSpring(expandedSheetHeight, SHEET_SPRING);
   }
 
   function collapseSheet() {
+    setSheetMinimized(false);
+    setSheetExpanded(false);
+    sheetHeight.value = withSpring(collapsedSheetHeight, SHEET_SPRING);
+  }
+
+  function minimizeSheet() {
+    setSheetMinimized(true);
+    setSheetExpanded(false);
+    sheetHeight.value = withSpring(minimizedSheetHeight, SHEET_SPRING);
+  }
+
+  function restoreMinimizedSheet() {
+    setSheetMinimized(false);
     setSheetExpanded(false);
     sheetHeight.value = withSpring(collapsedSheetHeight, SHEET_SPRING);
   }
 
   function toggleSheet() {
-    if (sheetExpanded) collapseSheet();
+    if (sheetMinimized) restoreMinimizedSheet();
+    else if (sheetExpanded) collapseSheet();
     else expandSheet();
   }
 
@@ -479,6 +542,15 @@ export default function HomeScreen() {
   // --------------------------------------------------
 
   const INITIAL_ZOOM = 1.35;
+
+  // ZOOM BUTTON VERTICAL POSITION
+  // Increase these values to move the zoom buttons UP.
+  // Decrease these values to move the zoom buttons DOWN.
+  const ZOOM_CONTROLS_BOTTOM = 300;
+
+  // Extra vertical offset for the zoom buttons.
+  // Increase this number to move them UP; decrease it to move them DOWN.
+  const ZOOM_CONTROLS_VERTICAL_OFFSET = 70;
 
   const scale =
     mapSize.width > 0 && mapSize.height > 0
@@ -572,10 +644,19 @@ export default function HomeScreen() {
   useEffect(() => {
     if (!selectedLocation || mapSize.height <= 0) return;
     sheetHeight.value = withSpring(
-      mapSize.height * (sheetExpanded ? 0.85 : 0.43),
+      sheetMinimized
+        ? minimizedSheetHeight
+        : mapSize.height * (sheetExpanded ? 0.85 : 0.43),
       SHEET_SPRING,
     );
-  }, [mapSize.height, selectedLocation, sheetExpanded, sheetHeight]);
+  }, [
+    mapSize.height,
+    minimizedSheetHeight,
+    selectedLocation,
+    sheetExpanded,
+    sheetMinimized,
+    sheetHeight,
+  ]);
 
   const sheetDragGesture = Gesture.Pan()
     .activeOffsetY([-8, 8])
@@ -586,7 +667,7 @@ export default function HomeScreen() {
     })
     .onUpdate((event) => {
       const nextHeight = Math.max(
-        collapsedSheetHeight,
+        minimizedSheetHeight,
         Math.min(
           expandedSheetHeight,
           sheetDragStart.value - event.translationY,
@@ -597,16 +678,26 @@ export default function HomeScreen() {
       sheetHeight.value = nextHeight;
     })
     .onEnd((event) => {
+      const shouldMinimize =
+        sheetDragCurrent.value <
+          (minimizedSheetHeight + collapsedSheetHeight) / 2 ||
+        event.velocityY > 600;
       const shouldExpand =
-        sheetDragCurrent.value >
+        !shouldMinimize &&
+        (sheetDragCurrent.value >
           (collapsedSheetHeight + expandedSheetHeight) / 2 ||
-        event.velocityY < -500;
+          event.velocityY < -500);
       // eslint-disable-next-line react-hooks/immutability
       sheetHeight.value = withSpring(
-        shouldExpand ? expandedSheetHeight : collapsedSheetHeight,
+        shouldMinimize
+          ? minimizedSheetHeight
+          : shouldExpand
+            ? expandedSheetHeight
+            : collapsedSheetHeight,
         SHEET_SPRING,
       );
       runOnJS(setSheetExpanded)(shouldExpand);
+      runOnJS(setSheetMinimized)(shouldMinimize);
     });
 
   const animatedSheetStyle = useAnimatedStyle(() => ({
@@ -1344,6 +1435,7 @@ export default function HomeScreen() {
     setSelectedLocation(location);
     setSelectedInfoTab("Overview");
     setSheetExpanded(false);
+    setSheetMinimized(false);
     // eslint-disable-next-line react-hooks/immutability
     sheetHeight.value = withSpring(collapsedSheetHeight, SHEET_SPRING);
     selectedDestinationRef.current = location;
@@ -1412,8 +1504,89 @@ export default function HomeScreen() {
     );
   }
 
+  useEffect(() => {
+    if (!placeId) {
+      handledPlaceId.current = undefined;
+      return;
+    }
+    if (!scale || !mapSize.width || !mapSize.height || handledPlaceId.current === placeId) return;
+    const location = IMPORTANT_LOCATIONS.find((item) => item.id === Number(placeId));
+    handledPlaceId.current = placeId;
+    // Apply the destination received from the route once the map is measured.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (location) selectSearchedLocation(location);
+    // The map selection uses the current dimensions when the route is opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placeId, scale, mapSize.width, mapSize.height]);
+
   function selectMapMarker(location: CampusLocation) {
     selectSearchedLocation(location);
+  }
+
+  // --------------------------------------------------
+  // CLOSE LOCATION SHEET
+  // --------------------------------------------------
+
+  function finishClosingLocationSheet() {
+    setSelectedLocation(null);
+    setSelectedInfoTab("Overview");
+    setFocusedLocationId(null);
+    setSheetExpanded(false);
+    setSheetMinimized(false);
+  }
+
+  function closeLocationSheet() {
+    // Stop navigation first so an in-flight route cannot update the closed sheet.
+    stopTracking();
+    setIsFollowing(false);
+
+    selectedDestinationRef.current = null;
+
+    const routeState = routeRequestRef.current;
+    routeState.pending = false;
+    routeState.forceNext = false;
+    routeState.lastOrigin = null;
+    routeState.lastRequestTime = 0;
+    routeState.latestOrigin = null;
+    routeState.latestDestination = null;
+    routeState.destinationId = null;
+    routeState.preferredEntranceDestinationId = null;
+    routeState.preferredEntrance = null;
+    routeState.preferredEntranceOrigin = null;
+
+    // Slide the sheet down before unmounting it.
+    // eslint-disable-next-line react-hooks/immutability
+    sheetHeight.value = withTiming(
+      0,
+      {
+        duration: 320,
+        easing: Easing.out(Easing.cubic),
+      },
+      (finished) => {
+        if (finished) {
+          runOnJS(finishClosingLocationSheet)();
+        }
+      },
+    );
+
+    // Smoothly return the map to its initial campus view.
+    // eslint-disable-next-line react-hooks/immutability
+    zoom.value = withTiming(INITIAL_ZOOM, {
+      duration: 750,
+      easing: Easing.out(Easing.cubic),
+    });
+    savedZoom.value = INITIAL_ZOOM;
+
+    // eslint-disable-next-line react-hooks/immutability
+    translateX.value = withTiming(0, {
+      duration: 750,
+      easing: Easing.out(Easing.cubic),
+    });
+    // eslint-disable-next-line react-hooks/immutability
+    translateY.value = withTiming(0, {
+      duration: 750,
+      easing: Easing.out(Easing.cubic),
+    });
   }
 
   // --------------------------------------------------
@@ -1548,16 +1721,25 @@ export default function HomeScreen() {
 
   function resetMapPosition() {
     setIsFollowing(false);
+    setFocusedLocationId(null);
 
-    // These imperative updates reset the Reanimated map gesture state.
     // eslint-disable-next-line react-hooks/immutability
-    zoom.value = INITIAL_ZOOM;
+    zoom.value = withTiming(INITIAL_ZOOM, {
+      duration: 600,
+      easing: Easing.out(Easing.cubic),
+    });
     savedZoom.value = INITIAL_ZOOM;
 
     // eslint-disable-next-line react-hooks/immutability
-    translateX.value = 0;
+    translateX.value = withTiming(0, {
+      duration: 600,
+      easing: Easing.out(Easing.cubic),
+    });
     // eslint-disable-next-line react-hooks/immutability
-    translateY.value = 0;
+    translateY.value = withTiming(0, {
+      duration: 600,
+      easing: Easing.out(Easing.cubic),
+    });
   }
 
   // --------------------------------------------------
@@ -1691,6 +1873,7 @@ export default function HomeScreen() {
                   style={[
                     styles.buildingMarker,
                     location.markerSize === "small" && styles.smallBuildingMarker,
+                    { borderColor: getCategoryColor(location.category) },
                     isDestination && styles.destinationMarker,
                     isFocused && styles.focusedBuildingMarker,
                     {
@@ -1703,6 +1886,7 @@ export default function HomeScreen() {
                   <Animated.Text
                     style={[
                       styles.buildingMarkerText,
+                      { color: getCategoryColor(location.category) },
                       location.markerSize === "small" && styles.smallBuildingMarkerText,
                       isDestination && styles.destinationMarkerText,
                       isFocused && styles.focusedBuildingMarkerText,
@@ -1770,17 +1954,37 @@ export default function HomeScreen() {
           )}
 
           <Pressable
+            style={styles.savedPlacesButton}
+            accessibilityRole="button"
+            accessibilityLabel="Open saved places"
+            onPress={() => {
+              setShowSearchResults(false);
+              router.push("/saved-places");
+            }}
+          >
+            <Text style={styles.savedPlacesButtonText}>Saved</Text>
+          </Pressable>
+
+          <Pressable
             style={styles.menuButton}
             onPress={() => {
-              setShowCategoryFilters((visible) => !visible);
+              const nextVisible = !showCategoryFilters;
+              setShowCategoryFilters(nextVisible);
+              // eslint-disable-next-line react-hooks/immutability
+              menuProgress.value = withTiming(nextVisible ? 1 : 0, {
+                duration: 260,
+                easing: Easing.out(Easing.cubic),
+              });
               setShowSearchResults(false);
             }}
             accessibilityRole="button"
             accessibilityLabel="Toggle category filters"
           >
-            <Text style={styles.menuButtonText}>
-              {showCategoryFilters ? "✕" : "☰"}
-            </Text>
+            <View style={styles.menuIcon}>
+              <Animated.View style={[styles.menuIconLine, menuTopLineStyle]} />
+              <Animated.View style={[styles.menuIconLine, menuMiddleLineStyle]} />
+              <Animated.View style={[styles.menuIconLine, menuBottomLineStyle]} />
+            </View>
           </Pressable>
         </View>
 
@@ -1795,7 +1999,7 @@ export default function HomeScreen() {
                     style={styles.searchResultItem}
                     onPress={() => selectSearchedLocation(location)}
                   >
-                    <View style={styles.resultNumber}>
+                    <View style={[styles.resultNumber, { backgroundColor: getCategoryColor(location.category) }]}>
                       <Text style={styles.resultNumberText}>
                         {location.markerLabel}
                       </Text>
@@ -1820,8 +2024,10 @@ export default function HomeScreen() {
         )}
       </View>
 
-      {showCategoryFilters && (
-        <View style={styles.categoryContainer}>
+      <Animated.View
+        pointerEvents={showCategoryFilters ? "auto" : "none"}
+        style={[styles.categoryContainer, categoryPanelStyle]}
+      >
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -1853,8 +2059,7 @@ export default function HomeScreen() {
               );
             })}
           </ScrollView>
-        </View>
-      )}
+      </Animated.View>
 
       {/* GPS STATUS */}
       <View
@@ -1904,7 +2109,7 @@ export default function HomeScreen() {
       <Pressable
         style={[
           styles.followButton,
-          { bottom: selectedLocation ? (sheetExpanded ? expandedSheetHeight : collapsedSheetHeight) + 14 : 90 },
+          { bottom: 90 },
           isFollowing && styles.followButtonActive,
         ]}
         onPress={followMyLocation}
@@ -1923,7 +2128,7 @@ export default function HomeScreen() {
       <Pressable
         style={[
           styles.resetButton,
-          { bottom: selectedLocation ? (sheetExpanded ? expandedSheetHeight : collapsedSheetHeight) + 74 : 30 },
+          { bottom: 30 },
         ]}
         onPress={resetMapPosition}
       >
@@ -1933,7 +2138,10 @@ export default function HomeScreen() {
       <View
         style={[
           styles.zoomControls,
-          { bottom: selectedLocation ? (sheetExpanded ? expandedSheetHeight : collapsedSheetHeight) + 14 : 150 },
+          {
+            // Keep the zoom controls in a fixed position underneath the bottom sheet.
+            bottom: ZOOM_CONTROLS_BOTTOM + ZOOM_CONTROLS_VERTICAL_OFFSET,
+          },
         ]}
       >
         <Pressable
@@ -1966,14 +2174,11 @@ export default function HomeScreen() {
           isLoadingRoute={isLoadingRoute}
           isRerouting={isRerouting}
           sheetExpanded={sheetExpanded}
+          sheetMinimized={sheetMinimized}
           animatedSheetStyle={animatedSheetStyle}
           sheetDragGesture={sheetDragGesture}
-          onClose={() => {
-            setSelectedLocation(null);
-            setSelectedInfoTab("Overview");
-            setFocusedLocationId(null);
-            setSheetExpanded(false);
-          }}
+          onClose={closeLocationSheet}
+          onMinimize={minimizeSheet}
           onToggleSheet={toggleSheet}
           onStartTracking={startTracking}
           onStartOrFollow={() => {
@@ -1981,8 +2186,7 @@ export default function HomeScreen() {
             else void startTracking();
           }}
           onMore={() => {
-            setSelectedInfoTab("Details");
-            expandSheet();
+            router.push({ pathname: "/place/[id]", params: { id: String(selectedLocation.id) } });
           }}
           onTabChange={setSelectedInfoTab}
           onStopTracking={stopTracking}
@@ -2008,17 +2212,25 @@ export default function HomeScreen() {
 
 const styles = StyleSheet.create({
   menuButton: {
-    width: 38,
-    height: 38,
+    width: 35,
+    height: 35,
     alignItems: "center",
     justifyContent: "center",
     marginLeft: 8,
   },
 
-  menuButtonText: {
-    color: "#FFC900",
-    fontSize: 22,
-    fontWeight: "800",
+  menuIcon: {
+    width: 18,
+    height: 16,
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+
+  menuIconLine: {
+    width: 17,
+    height: 2,
+    borderRadius: 3,
+    backgroundColor: "#FFC900",
   },
 
   categoryContainer: {
@@ -2186,9 +2398,10 @@ const styles = StyleSheet.create({
   },
 
   searchIcon: {
-    fontSize: 25,
+    fontSize: 27,
     color: "#FFC900",
     marginRight: 10,
+    top: -3,
   },
 
   searchInput: {
@@ -2196,6 +2409,17 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: "#F2F2F2",
     height: "100%",
+  },
+
+  savedPlacesButton: {
+    paddingHorizontal: 8,
+    paddingVertical: 10,
+  },
+
+  savedPlacesButtonText: {
+    color: "#FFC900",
+    fontSize: 13,
+    fontWeight: "700",
   },
 
   clearSearch: {
@@ -2318,7 +2542,7 @@ const styles = StyleSheet.create({
   // Follow button
   followButton: {
     position: "absolute",
-    right: 18,
+    left: 18,
     bottom: 90,
     width: 48,
     height: 48,
@@ -2326,7 +2550,8 @@ const styles = StyleSheet.create({
     backgroundColor: "#1D1D1D",
     alignItems: "center",
     justifyContent: "center",
-    elevation: 7,
+    elevation: 5,
+    zIndex: 5,
     borderWidth: 1,
     borderColor: "#4A4A4A",
   },
@@ -2349,7 +2574,7 @@ const styles = StyleSheet.create({
   // Reset button
   resetButton: {
     position: "absolute",
-    right: 18,
+    left: 18,
     bottom: 30,
     width: 48,
     height: 48,
@@ -2357,7 +2582,8 @@ const styles = StyleSheet.create({
     backgroundColor: "#1D1D1D",
     alignItems: "center",
     justifyContent: "center",
-    elevation: 7,
+    elevation: 5,
+    zIndex: 5,
   },
 
   resetButtonText: {
@@ -2370,7 +2596,9 @@ const styles = StyleSheet.create({
     right: 18,
     alignItems: "center",
     gap: 8,
-    zIndex: 10,
+    // Lower stacking level: the location bottom sheet must cover these.
+    zIndex: 5,
+    elevation: 5,
   },
 
   zoomButton: {

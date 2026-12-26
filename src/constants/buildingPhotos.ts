@@ -271,6 +271,14 @@ export const BUILDING_PHOTOS: Record<number, number[]> = {
     require("../../assets/buildings/student-lounge-south/south-student-lounge-01.jpg"),
     require("../../assets/buildings/student-lounge-south/south-student-lounge-02.jpg"),
   ],
+  137: [
+    require("../../assets/buildings/lrc-library/main-library-floor-3.jpg"),
+    require("../../assets/buildings/lrc-library/main-library-interior-1.jpg"),
+    require("../../assets/buildings/lrc-library/main-library-interior-2.jpg"),
+  ],
+  138: [
+    require("../../assets/buildings/lrc-library/graduate-medicine-library-floor-2.jpg"),
+  ],
   61: [
     require("../../assets/buildings/building-42-first-floor/research-director-01.jpg"),
     require("../../assets/buildings/building-42-first-floor/research-director-02.jpg"),

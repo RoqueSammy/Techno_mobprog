@@ -1,11 +1,11 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from "expo-router";
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useColorScheme } from "react-native";
 
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 import { AnimatedSplashOverlay } from "@/components/animated-icon";
-import AppTabs from "@/components/app-tabs";
+import { SavedPlacesProvider } from "@/contexts/saved-places";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -16,7 +16,9 @@ export default function TabLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ThemeProvider value={colorScheme === "dark" ? DarkTheme : DefaultTheme}>
         <AnimatedSplashOverlay />
-        <AppTabs />
+        <SavedPlacesProvider>
+          <Stack screenOptions={{ headerShown: false }} />
+        </SavedPlacesProvider>
       </ThemeProvider>
     </GestureHandlerRootView>
   );
